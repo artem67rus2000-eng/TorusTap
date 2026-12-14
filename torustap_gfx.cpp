@@ -1,4 +1,4 @@
-﻿// © Artem, 2026. TorusTap-GFX v1.5 (Accommodating Cone Lens + Euclidean Metric + Cosine Wedge Cut)
+﻿// © Artem, 2026. TorusTap-GFX v1.6 (Disjoint GPU Profiler + INI Config + Euclidean Cosine-Cut Optics)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
@@ -11,6 +11,49 @@
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
 #endif
+
+struct AppConfig {
+    int   defaultMode    = 1;     // 0=AUTO-OPTICS, 1=FORCE-CONE, 2=1:1-BYPASS
+    int   neighbors      = 8;     // 8=Full Cosine Cut, 4=Fast Cross
+    int   showHud        = 1;     // 1=Show top-left status bar, 0=Hide
+    float sharpness      = 1.15f; // Motion-adaptive sharpness gain
+    float coronaMin      = 0.28f; // Coronagraph edge protection start
+    float coronaMax      = 0.55f; // Coronagraph edge protection full
+    float shadowLift     = 0.05f; // Subtle dark detail lift
+};
+
+void LoadOrCreateIni(AppConfig& cfg) {
+    const char* path = ".\\torustap_gfx.ini";
+    FILE* f = std::fopen(path, "r");
+    if (!f) {
+        f = std::fopen(path, "w");
+        if (f) {
+            std::fprintf(f, "[TorusTapGFX]\n");
+            std::fprintf(f, "default_mode=1\n");
+            std::fprintf(f, "neighbors=8\n");
+            std::fprintf(f, "show_hud=1\n");
+            std::fprintf(f, "sharpness=1.15\n");
+            std::fprintf(f, "corona_min=0.28\n");
+            std::fprintf(f, "corona_max=0.55\n");
+            std::fprintf(f, "shadow_lift=0.05\n");
+            std::fclose(f);
+        }
+        return;
+    }
+    std::fclose(f);
+    cfg.defaultMode = GetPrivateProfileIntA("TorusTapGFX", "default_mode", 1, path);
+    cfg.neighbors   = (GetPrivateProfileIntA("TorusTapGFX", "neighbors", 8, path) == 4) ? 4 : 8;
+    cfg.showHud     = GetPrivateProfileIntA("TorusTapGFX", "show_hud", 1, path);
+    char buf[64];
+    GetPrivateProfileStringA("TorusTapGFX", "sharpness", "1.15", buf, sizeof(buf), path);
+    cfg.sharpness = (float)std::atof(buf);
+    GetPrivateProfileStringA("TorusTapGFX", "corona_min", "0.28", buf, sizeof(buf), path);
+    cfg.coronaMin = (float)std::atof(buf);
+    GetPrivateProfileStringA("TorusTapGFX", "corona_max", "0.55", buf, sizeof(buf), path);
+    cfg.coronaMax = (float)std::atof(buf);
+    GetPrivateProfileStringA("TorusTapGFX", "shadow_lift", "0.05", buf, sizeof(buf), path);
+    cfg.shadowLift = (float)std::atof(buf);
+}
 
 struct Barrier {
     enum Phase { FREE = 0, CHARGE = 1, BREAK = 2, DISCHARGE = 3 };
@@ -75,11 +118,16 @@ SamplerState samLinear : register(s0);
 
 cbuffer FrameCB : register(b0) {
     float2 texelSize;
-    float  coneFlex;    // Динамический изгиб конусной линзы вверх/вниз (-1.0 .. +1.0)
-    float  coronagraph; // Сила фокусировки в острие
+    float  coneFlex;
+    float  coronagraph;
     int    modeId;
-    int    layerView;   // 0 = FINAL, 1 = CORONAGRAPH, 2 = MOTION, 3 = EUCLIDEAN-CONE
-    float2 pad;
+    int    layerView;
+    int    numNeighbors;
+    int    showHud;
+    float  sharpness;
+    float  coronaMin;
+    float  coronaMax;
+    float  shadowLiftK;
 };
 
 struct VSOut {
@@ -97,48 +145,51 @@ VSOut VSMain(uint id : SV_VertexID) {
 
 float luma(float3 c) { return dot(c, float3(0.299f, 0.587f, 0.114f)); }
 
-// Теорема Евклида: точная гипотенуза c = sqrt(a^2 + b^2) в пиксельных пропорциях экрана
 float euclideanDist(float2 deltaUV, float2 texelSz) {
     float2 px = deltaUV / texelSz;
     return sqrt(px.x * px.x + px.y * px.y);
 }
 
 float4 PSMain(VSOut inp) : SV_TARGET {
-    if (inp.pos.x < 120.0f && inp.pos.y < 6.0f) {
+    if (showHud != 0 && inp.pos.x < 120.0f && inp.pos.y < 6.0f) {
         if (modeId == 0) return float4(0.15f, 0.65f, 1.0f, 1.0f);
         if (modeId == 1) return float4(0.10f, 0.95f, 0.50f, 1.0f);
         return float4(0.55f, 0.55f, 0.55f, 1.0f);
     }
 
-    // 1. Теорема Евклида от оптического центра C(0.5, 0.5): гипотенуза d = sqrt(dx^2 + dy^2)
     float2 deltaC = inp.uv - float2(0.5f, 0.5f);
     float maxHyp = euclideanDist(float2(0.5f, 0.5f), texelSize);
     float rEuclid = euclideanDist(deltaC, texelSize) / max(1.0f, maxHyp);
 
-    // 2. Динамический изгиб конусной линзы (сгибается/разгибается вверх-вниз по coneFlex)
-    // Вертикальный прогиб конуса меняет кривизну выборки на периферии, оставляя центр 1:1
     float coneAperture = smoothstep(0.22f, 0.78f, rEuclid);
     float flexCurvature = 1.0f + coneAperture * abs(coneFlex) * 0.28f;
     float2 stepUv = texelSize * flexCurvature;
 
-    // 8 соседей с евклидовыми весами (1.0 по осям, 1/sqrt(2) по диагоналям гипотенузы)
-    float3 c  = texCurr.Sample(samLinear, inp.uv).rgb;
-    float3 n  = texCurr.Sample(samLinear, inp.uv + float2( 0.0f,     -stepUv.y)).rgb;
-    float3 s  = texCurr.Sample(samLinear, inp.uv + float2( 0.0f,      stepUv.y)).rgb;
-    float3 w  = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x,  0.0f)).rgb;
-    float3 e  = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x,  0.0f)).rgb;
-    float3 nw = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x, -stepUv.y)).rgb;
-    float3 ne = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x, -stepUv.y)).rgb;
-    float3 sw = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x,  stepUv.y)).rgb;
-    float3 se = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x,  stepUv.y)).rgb;
+    float3 c = texCurr.Sample(samLinear, inp.uv).rgb;
+    float3 n = texCurr.Sample(samLinear, inp.uv + float2( 0.0f,     -stepUv.y)).rgb;
+    float3 s = texCurr.Sample(samLinear, inp.uv + float2( 0.0f,      stepUv.y)).rgb;
+    float3 w = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x,  0.0f)).rgb;
+    float3 e = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x,  0.0f)).rgb;
 
-    float lc  = luma(c);
-    float ln  = luma(n),  ls  = luma(s),  lw  = luma(w),  le  = luma(e);
-    float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se);
+    float lc = luma(c);
+    float ln = luma(n), ls = luma(s), lw = luma(w), le = luma(e);
 
-    float lMin = min(lc, min(min(min(ln, ls), min(lw, le)), min(min(lnw, lne), min(lsw, lse))));
-    float lMax = max(lc, max(max(max(ln, ls), max(lw, le)), max(min(lnw, lne), max(lsw, lse))));
-    float coronagraphMask = 1.0f - smoothstep(0.28f, 0.55f, lMax - lMin);
+    float lMin = min(lc, min(min(ln, ls), min(lw, le)));
+    float lMax = max(lc, max(max(ln, ls), max(lw, le)));
+
+    float3 nw = c, ne = c, sw = c, se = c;
+    float lnw = lc, lne = lc, lsw = lc, lse = lc;
+    if (numNeighbors == 8) {
+        nw = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x, -stepUv.y)).rgb;
+        ne = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x, -stepUv.y)).rgb;
+        sw = texCurr.Sample(samLinear, inp.uv + float2(-stepUv.x,  stepUv.y)).rgb;
+        se = texCurr.Sample(samLinear, inp.uv + float2( stepUv.x,  stepUv.y)).rgb;
+        lnw = luma(nw); lne = luma(ne); lsw = luma(sw); lse = luma(se);
+        lMin = min(lMin, min(min(lnw, lne), min(lsw, lse)));
+        lMax = max(lMax, max(max(lnw, lne), max(lsw, lse)));
+    }
+
+    float coronagraphMask = 1.0f - smoothstep(coronaMin, coronaMax, lMax - lMin);
 
     if (layerView == 1) {
         float3 corCol = c * 0.45f + float3(1.0f, 0.80f, 0.15f) * (1.0f - coronagraphMask) * 0.85f;
@@ -157,38 +208,39 @@ float4 PSMain(VSOut inp) : SV_TARGET {
         return float4(c, 1.0f);
     }
 
-    // 3. Функция косого среза cos(theta) в евклидовых координатах:
-    // Вектор градиента G = (gx, gy), гипотенуза |G| = sqrt(gx^2 + gy^2)
-    float gx = (lne + 2.0f * le + lse) - (lnw + 2.0f * lw + lsw);
-    float gy = (lsw + 2.0f * ls + lse) - (lnw + 2.0f * ln + lne);
+    float gx = (numNeighbors == 8) ? ((lne + 2.0f * le + lse) - (lnw + 2.0f * lw + lsw)) : (le - lw);
+    float gy = (numNeighbors == 8) ? ((lsw + 2.0f * ls + lse) - (lnw + 2.0f * ln + lne)) : (ls - ln);
     float hypG = sqrt(gx * gx + gy * gy);
     float2 cutNormal = (hypG > 0.001f) ? (float2(gx, gy) / hypG) : float2(1.0f, 0.0f);
 
-    // Евклидов косинус угла среза cos(theta) = (a*b) / (|a|*|b|)
-    const float invSqrt2 = 0.70710678f;
-    float wN  = smoothstep(-0.35f, 0.15f, dot(float2( 0.0f, -1.0f), cutNormal));
-    float wS  = smoothstep(-0.35f, 0.15f, dot(float2( 0.0f,  1.0f), cutNormal));
-    float wW  = smoothstep(-0.35f, 0.15f, dot(float2(-1.0f,  0.0f), cutNormal));
-    float wE  = smoothstep(-0.35f, 0.15f, dot(float2( 1.0f,  0.0f), cutNormal));
-    float wNW = smoothstep(-0.35f, 0.15f, dot(float2(-invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
-    float wNE = smoothstep(-0.35f, 0.15f, dot(float2( invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
-    float wSW = smoothstep(-0.35f, 0.15f, dot(float2(-invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
-    float wSE = smoothstep(-0.35f, 0.15f, dot(float2( invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
+    float wN = smoothstep(-0.35f, 0.15f, dot(float2( 0.0f, -1.0f), cutNormal));
+    float wS = smoothstep(-0.35f, 0.15f, dot(float2( 0.0f,  1.0f), cutNormal));
+    float wW = smoothstep(-0.35f, 0.15f, dot(float2(-1.0f,  0.0f), cutNormal));
+    float wE = smoothstep(-0.35f, 0.15f, dot(float2( 1.0f,  0.0f), cutNormal));
 
-    float wSum = wN + wS + wW + wE + wNW + wNE + wSW + wSE + 0.0001f;
-    float3 wedgedAvg = (n * wN + s * wS + w * wW + e * wE + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum;
+    float3 wedgedAvg;
+    if (numNeighbors == 8) {
+        const float invSqrt2 = 0.70710678f;
+        float wNW = smoothstep(-0.35f, 0.15f, dot(float2(-invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
+        float wNE = smoothstep(-0.35f, 0.15f, dot(float2( invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
+        float wSW = smoothstep(-0.35f, 0.15f, dot(float2(-invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
+        float wSE = smoothstep(-0.35f, 0.15f, dot(float2( invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
+        float wSum = wN + wS + wW + wE + wNW + wNE + wSW + wSE + 0.0001f;
+        wedgedAvg = (n * wN + s * wS + w * wW + e * wE + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum;
+    } else {
+        float wSum = wN + wS + wW + wE + 0.0001f;
+        wedgedAvg = (n * wN + s * wS + w * wW + e * wE) / wSum;
+    }
 
-    // Усиление сигнала за счёт динамического изгиба конуса (coneFlex)
     float flexGain = 1.0f + 0.25f * abs(coneFlex);
-    float shadowLift = (1.0f - lc) * (1.0f - lc) * 0.05f * coronagraph;
-    float gain = coronagraph * coronagraphMask * (1.15f * motion) * flexGain;
+    float shadowLift = (1.0f - lc) * (1.0f - lc) * shadowLiftK * coronagraph;
+    float gain = coronagraph * coronagraphMask * (sharpness * motion) * flexGain;
 
     float3 detailRGB = clamp(c + (c - wedgedAvg) * gain + shadowLift,
                              float3(lMin, lMin, lMin) * 0.95f,
                              max(c, wedgedAvg) * 1.05f + shadowLift);
 
     if (layerView == 3) {
-        // Визуализация евклидовой гипотенузы rEuclid и дыхания конусной линзы
         float ring = smoothstep(0.015f, 0.0f, abs(rEuclid - (0.35f + 0.12f * coneFlex)));
         float3 euclidCol = detailRGB * 0.60f
                          + float3(0.15f, 0.70f, 1.0f) * coneAperture * 0.30f
@@ -206,10 +258,15 @@ struct alignas(16) FrameCB {
     float coronagraph;
     int   modeId;
     int   layerView;
-    float pad0;
-    float pad1;
+    int   numNeighbors;
+    int   showHud;
+    float sharpness;
+    float coronaMin;
+    float coronaMax;
+    float shadowLiftK;
 };
 
+AppConfig g_cfg;
 Barrier g_bar;
 Commutator g_com;
 int g_manualMode = 1;
@@ -291,14 +348,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int main() {
     SetProcessDPIAware();
+    LoadOrCreateIni(g_cfg);
+    g_manualMode = std::max(0, std::min(2, g_cfg.defaultMode));
+
     WNDCLASSA wc = {};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleA(nullptr);
-    wc.lpszClassName = "TorusTapEuclideanConeV15";
+    wc.lpszClassName = "TorusTapV16ProfilerWnd";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassA(&wc);
 
-    g_hWnd = CreateWindowA(wc.lpszClassName, "TorusTap-GFX v1.5 (Euclidean Cone + DX11/DX12) | [Alt+1] Overlay | [Alt+2] Mode | [Alt+3] Layers | [PrtSc] Shot",
+    g_hWnd = CreateWindowA(wc.lpszClassName, "TorusTap-GFX v1.6 | Loading GPU Profiler...",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 960, 540, nullptr, nullptr, wc.hInstance, nullptr);
 
     SetWindowDisplayAffinity(g_hWnd, 0);
@@ -319,6 +379,19 @@ int main() {
         MessageBoxA(g_hWnd, "DirectX 11 init failed", "TorusTap-GFX", MB_OK);
         return 1;
     }
+
+    // Кольцевой буфер GPU-запросов с защитой от прыжков частоты GCN 1.0 (TIMESTAMP_DISJOINT)
+    const int Q_RING = 3;
+    ID3D11Query *qDisjoint[Q_RING] = {}, *qStart[Q_RING] = {}, *qEnd[Q_RING] = {};
+    D3D11_QUERY_DESC qdDis = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    D3D11_QUERY_DESC qdTs  = { D3D11_QUERY_TIMESTAMP, 0 };
+    for (int i = 0; i < Q_RING; ++i) {
+        dev->CreateQuery(&qdDis, &qDisjoint[i]);
+        dev->CreateQuery(&qdTs,  &qStart[i]);
+        dev->CreateQuery(&qdTs,  &qEnd[i]);
+    }
+    int frameIdx = 0;
+    float gpuShaderMs = 0.0f;
 
     IDXGIDevice* dxgiDev = nullptr;
     dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev);
@@ -471,7 +544,31 @@ int main() {
         data->coronagraph = corVal;
         data->modeId = g_manualMode;
         data->layerView = g_layerView;
+        data->numNeighbors = g_cfg.neighbors;
+        data->showHud = g_cfg.showHud;
+        data->sharpness = g_cfg.sharpness;
+        data->coronaMin = g_cfg.coronaMin;
+        data->coronaMax = g_cfg.coronaMax;
+        data->shadowLiftK = g_cfg.shadowLift;
         ctx->Unmap(cb, 0);
+
+        int curQ = frameIdx % Q_RING;
+        int oldQ = (frameIdx + 1) % Q_RING;
+        if (frameIdx >= Q_RING) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj = {};
+            UINT64 ts0 = 0, ts1 = 0;
+            if (ctx->GetData(qDisjoint[oldQ], &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                ctx->GetData(qStart[oldQ], &ts0, sizeof(ts0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+                ctx->GetData(qEnd[oldQ], &ts1, sizeof(ts1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+                if (!disj.Disjoint && disj.Frequency > 0 && ts1 >= ts0) {
+                    float rawMs = (float)(ts1 - ts0) * 1000.0f / (float)disj.Frequency;
+                    gpuShaderMs = (gpuShaderMs <= 0.001f) ? rawMs : (gpuShaderMs * 0.85f + rawMs * 0.15f);
+                }
+            }
+        }
+
+        ctx->Begin(qDisjoint[curQ]);
+        ctx->End(qStart[curQ]);
 
         ID3D11ShaderResourceView* srvs[2] = { srvCurr, srvPrev };
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -482,16 +579,21 @@ int main() {
         ctx->PSSetSamplers(0, 1, &sam);
         ctx->PSSetConstantBuffers(0, 1, &cb);
         ctx->Draw(3, 0);
+
+        ctx->End(qEnd[curQ]);
+        ctx->End(qDisjoint[curQ]);
+        ++frameIdx;
+
         sc->Present(1, 0);
 
         if (uiTimer >= 0.25f) {
             uiTimer = 0.0f;
-            const char* lNames[4] = { "FINAL", "L1:CORONAGRAPH", "L2:MOTION", "L3:EUCLID-CONE" };
+            const char* lNames[4] = { "FINAL", "L1:CORONA", "L2:MOTION", "L3:EUCLID" };
             const char* mNames[3] = { "AUTO-OPTICS", "FORCE-CONE", "1:1-BYPASS" };
             char title[256];
             std::snprintf(title, sizeof(title),
-                "TorusTap-GFX v1.5 | %.0f FPS | Flex: %+.2f | [Alt+1] Overlay | [Alt+2] %s | [Alt+3] %s",
-                (dt > 0.0001f ? 1.0f / dt : 0.0f), flexVal, mNames[g_manualMode], lNames[g_layerView]);
+                "TorusTap-GFX v1.6 | %.0f FPS | GPU: %.2f ms @ %d-tap | [Alt+1] Overlay | [Alt+2] %s | [Alt+3] %s",
+                (dt > 0.0001f ? 1.0f / dt : 0.0f), gpuShaderMs, g_cfg.neighbors, mNames[g_manualMode], lNames[g_layerView]);
             SetWindowTextA(g_hWnd, title);
         }
     }
