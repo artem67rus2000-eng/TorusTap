@@ -1,183 +1,192 @@
-﻿// © Artem, 2026. TorusTap.fx v1.6 (ReShade Port: Euclidean Cone + Cosine Wedge Cut + Coronagraph)
+﻿// TorusTap.fx (v1.7) - ReShade Port for TorusTap-GFX
+// Optimized R8 Half-Resolution Temporal History for Legacy GDDR3 GPUs
+
 #include "ReShade.fxh"
 
-uniform int uMode <
+#define INV_SQRT2 0.70710678
+
+uniform int iMode <
     ui_type = "combo";
+    ui_items = "AUTO-OPTICS (Coronagraph + Stutter-Adaptive)\0FORCE-CONE (Max Edge Sharpness)\0BYPASS (1:1 Original)\0";
     ui_label = "TorusTap Mode";
-    ui_items = "AUTO-OPTICS (Frame-Time Adaptive)\0FORCE-CONE\0BYPASS (1:1)\0";
+    ui_tooltip = "Switches between adaptive optics, maximum sharpness, and 1:1 bypass.";
 > = 0;
 
-uniform int uLayerView <
+uniform int iDiagLayer <
     ui_type = "combo";
+    ui_items = "FINAL (Optics Output)\0L1: CORONA (Text Protection Mask)\0L2: MOTION (Temporal Stutter Field)\0L3: EUCLID (Radial Cone Grid)\0";
     ui_label = "Diagnostic Layer";
-    ui_items = "FINAL\0L1: CORONA (Text Protection)\0L2: MOTION\0L3: EUCLID CONE\0";
+    ui_tooltip = "Visualizes internal masks for debugging and verification.";
 > = 0;
 
-uniform int uNeighbors <
-    ui_type = "combo";
-    ui_label = "Sampling Profile";
-    ui_items = "8-tap (Full Cosine Cut)\04-tap (Fast Cross)\0";
-> = 0;
-
-uniform float uSharpness <
+uniform float fSharpness <
     ui_type = "slider";
-    ui_min = 0.0; ui_max = 2.5; ui_step = 0.05;
+    ui_min = 0.0; ui_max = 2.0; ui_step = 0.05;
     ui_label = "Motion-Adaptive Sharpness";
+    ui_tooltip = "Base directional edge sharpening strength.";
 > = 1.15;
 
-uniform float uCoronaMin <
+uniform float fConeFlex <
     ui_type = "slider";
-    ui_min = 0.05; ui_max = 0.80; ui_step = 0.01;
-    ui_label = "Coronagraph Edge Start";
-> = 0.28;
+    ui_min = -1.0; ui_max = 1.0; ui_step = 0.05;
+    ui_label = "Euclidean Cone Flex";
+    ui_tooltip = "Radial sampling dilation from screen center.";
+> = 0.25;
 
-uniform float uCoronaMax <
+uniform float fCoronaEdge <
     ui_type = "slider";
-    ui_min = 0.10; ui_max = 1.00; ui_step = 0.01;
-    ui_label = "Coronagraph Edge Full";
-> = 0.55;
+    ui_min = 0.05; ui_max = 0.50; ui_step = 0.01;
+    ui_label = "Coronagraph Edge Threshold";
+    ui_tooltip = "Protects high-contrast UI text and bright rays from halos.";
+> = 0.16;
 
-uniform float uShadowLift <
+uniform float fShadowLift <
     ui_type = "slider";
-    ui_min = 0.0; ui_max = 0.20; ui_step = 0.01;
-    ui_label = "Dark Detail Lift";
+    ui_min = 0.0; ui_max = 0.25; ui_step = 0.01;
+    ui_label = "Shadow Contrast Lift";
+    ui_tooltip = "Subtle dark-tone micro-contrast without clipping highlights.";
 > = 0.05;
 
-uniform float FrameTime < source = "frametime"; >;
-uniform float Timer < source = "timer"; >;
+uniform int iProfile <
+    ui_type = "combo";
+    ui_items = "8-tap (Full Cosine Cut)\04-tap (Fast Cross)\0";
+    ui_label = "Sampling Profile";
+    ui_tooltip = "8-tap includes diagonal cosine-weighted neighbors; 4-tap is fastest.";
+> = 0;
 
-texture texTorusPrev { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
-sampler samTorusPrev { Texture = texTorusPrev; };
+texture2D texTorusPrev
+{
+    Width = BUFFER_WIDTH / 2;
+    Height = BUFFER_HEIGHT / 2;
+    Format = R8;
+};
 
-float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+sampler2D smpTorusPrev
+{
+    Texture = texTorusPrev;
+    AddressU = CLAMP;
+    AddressV = CLAMP;
+    MagFilter = LINEAR;
+    MinFilter = LINEAR;
+};
 
-float euclideanDist(float2 deltaUV, float2 texelSz) {
-    float2 px = deltaUV / texelSz;
-    return sqrt(px.x * px.x + px.y * px.y);
+float Luma(float3 c)
+{
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
-float4 PS_TorusTap(float4 vpos : SV_Position, float2 uv : TexCoord) : SV_Target {
-    float2 texelSize = ReShade::PixelSize;
-
-    // Фазовый отклик на просадку кадра (stutter damping через frametime)
-    float excess = max(0.0, (FrameTime - 16.67) / 16.67);
-    float stutterDamp = 1.0 - smoothstep(0.15, 0.85, excess);
-    float activeWeight = (uMode == 0) ? stutterDamp : ((uMode == 1) ? 1.0 : 0.0);
-
-    float flexPhase = (Timer * 0.001) * (2.5 + 4.0 * min(excess, 1.5));
-    float coneFlex = sin(flexPhase) * activeWeight;
-    float coronagraph = (uMode == 2) ? 0.0 : lerp(0.35, 1.10, activeWeight);
-
-    // 1. Евклидова гипотенуза от оптического центра C(0.5, 0.5)
-    float2 deltaC = uv - float2(0.5, 0.5);
-    float maxHyp = euclideanDist(float2(0.5, 0.5), texelSize);
-    float rEuclid = euclideanDist(deltaC, texelSize) / max(1.0, maxHyp);
-
-    // 2. Динамическая аккомодация конуса
-    float coneAperture = smoothstep(0.22, 0.78, rEuclid);
-    float flexCurvature = 1.0 + coneAperture * abs(coneFlex) * 0.28;
-    float2 stepUv = texelSize * flexCurvature;
-
+float3 PS_TorusTap(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
     float3 c = tex2D(ReShade::BackBuffer, uv).rgb;
-    float3 n = tex2D(ReShade::BackBuffer, uv + float2( 0.0,     -stepUv.y)).rgb;
-    float3 s = tex2D(ReShade::BackBuffer, uv + float2( 0.0,      stepUv.y)).rgb;
-    float3 w = tex2D(ReShade::BackBuffer, uv + float2(-stepUv.x,  0.0)).rgb;
-    float3 e = tex2D(ReShade::BackBuffer, uv + float2( stepUv.x,  0.0)).rgb;
+    if (iMode == 2)
+        return c;
 
-    float lc = luma(c);
-    float ln = luma(n), ls = luma(s), lw = luma(w), le = luma(e);
+    float2 texel = ReShade::PixelSize;
+    float2 deltaC = uv - 0.5;
+    float rEuclid = length(deltaC / texel) / max(1.0, length(0.5 / texel));
+    float flex = 1.0 + smoothstep(0.22, 0.78, rEuclid) * abs(fConeFlex) * 0.28;
+    float2 stepUv = texel * flex;
+
+    float3 n = tex2D(ReShade::BackBuffer, uv + float2(0.0, -stepUv.y)).rgb;
+    float3 s = tex2D(ReShade::BackBuffer, uv + float2(0.0,  stepUv.y)).rgb;
+    float3 w = tex2D(ReShade::BackBuffer, uv + float2(-stepUv.x, 0.0)).rgb;
+    float3 e = tex2D(ReShade::BackBuffer, uv + float2( stepUv.x, 0.0)).rgb;
+
+    float lc = Luma(c);
+    float ln = Luma(n);
+    float ls = Luma(s);
+    float lw = Luma(w);
+    float le = Luma(e);
 
     float lMin = min(lc, min(min(ln, ls), min(lw, le)));
     float lMax = max(lc, max(max(ln, ls), max(lw, le)));
 
     float3 nw = c, ne = c, sw = c, se = c;
-    float lnw = lc, lne = lc, lsw = lc, lse = lc;
-    if (uNeighbors == 0) {
-        nw = tex2D(ReShade::BackBuffer, uv + float2(-stepUv.x, -stepUv.y)).rgb;
-        ne = tex2D(ReShade::BackBuffer, uv + float2( stepUv.x, -stepUv.y)).rgb;
-        sw = tex2D(ReShade::BackBuffer, uv + float2(-stepUv.x,  stepUv.y)).rgb;
-        se = tex2D(ReShade::BackBuffer, uv + float2( stepUv.x,  stepUv.y)).rgb;
-        lnw = luma(nw); lne = luma(ne); lsw = luma(sw); lse = luma(se);
+    if (iProfile == 0)
+    {
+        float2 dStep = stepUv * INV_SQRT2;
+        nw = tex2D(ReShade::BackBuffer, uv + float2(-dStep.x, -dStep.y)).rgb;
+        ne = tex2D(ReShade::BackBuffer, uv + float2( dStep.x, -dStep.y)).rgb;
+        sw = tex2D(ReShade::BackBuffer, uv + float2(-dStep.x,  dStep.y)).rgb;
+        se = tex2D(ReShade::BackBuffer, uv + float2( dStep.x,  dStep.y)).rgb;
+
+        float lnw = Luma(nw), lne = Luma(ne), lsw = Luma(sw), lse = Luma(se);
         lMin = min(lMin, min(min(lnw, lne), min(lsw, lse)));
         lMax = max(lMax, max(max(lnw, lne), max(lsw, lse)));
     }
 
-    // 3. Коронограф (защита HUD/текста от ореолов)
-    float coronagraphMask = 1.0 - smoothstep(uCoronaMin, max(uCoronaMin + 0.01, uCoronaMax), lMax - lMin);
+    float prevLuma = tex2D(smpTorusPrev, uv).r;
+    float motion = abs(lc - prevLuma);
+    float stutterDamp = (iMode == 0) ? (1.0 - smoothstep(0.06, 0.24, motion) * 0.65) : 1.0;
 
-    if (uLayerView == 1) {
-        float3 corCol = c * 0.45 + float3(1.0, 0.80, 0.15) * (1.0 - coronagraphMask) * 0.85;
-        return float4(saturate(corCol), 1.0);
+    float edgeSpan = lMax - lMin;
+    float coronaMask = (iMode == 0) ? (1.0 - smoothstep(fCoronaEdge * 0.5, fCoronaEdge, edgeSpan)) : 1.0;
+
+    float2 grad = float2(le - lw, ls - ln);
+    float hyp = length(grad);
+    float2 normal = (hyp > 0.001) ? (grad / hyp) : float2(1.0, 0.0);
+
+    float wN = smoothstep(-0.35, 0.15, dot(float2(0.0, -1.0), normal));
+    float wS = smoothstep(-0.35, 0.15, dot(float2(0.0,  1.0), normal));
+    float wW = smoothstep(-0.35, 0.15, dot(float2(-1.0, 0.0), normal));
+    float wE = smoothstep(-0.35, 0.15, dot(float2( 1.0, 0.0), normal));
+
+    float3 sumCol = n * wN + s * wS + w * wW + e * wE;
+    float sumW = wN + wS + wW + wE;
+
+    if (iProfile == 0)
+    {
+        float wNW = smoothstep(-0.35, 0.15, dot(float2(-INV_SQRT2, -INV_SQRT2), normal)) * 0.707;
+        float wNE = smoothstep(-0.35, 0.15, dot(float2( INV_SQRT2, -INV_SQRT2), normal)) * 0.707;
+        float wSW = smoothstep(-0.35, 0.15, dot(float2(-INV_SQRT2,  INV_SQRT2), normal)) * 0.707;
+        float wSE = smoothstep(-0.35, 0.15, dot(float2( INV_SQRT2,  INV_SQRT2), normal)) * 0.707;
+
+        sumCol += nw * wNW + ne * wNE + sw * wSW + se * wSE;
+        sumW += wNW + wNE + wSW + wSE;
     }
 
-    float3 p0 = tex2D(samTorusPrev, uv).rgb;
-    float motion = smoothstep(0.015, 0.08, length(c - p0));
+    float3 wedged = sumCol / max(sumW, 0.0001);
 
-    if (uLayerView == 2) {
-        float3 motCol = c * 0.35 + float3(0.10, 0.95, 0.55) * motion * 0.90;
-        return float4(saturate(motCol), 1.0);
+    if (iDiagLayer == 1)
+    {
+        float maskInv = 1.0 - coronaMask;
+        return lerp(c * 0.45, float3(1.0, 0.82, 0.18), maskInv);
+    }
+    if (iDiagLayer == 2)
+    {
+        return lerp(c * 0.45, float3(0.15, 0.75, 1.0), saturate(motion * 4.0));
+    }
+    if (iDiagLayer == 3)
+    {
+        float rings = smoothstep(0.92, 0.99, sin(rEuclid * 48.0));
+        return lerp(c * 0.75, float3(0.25, 0.95, 0.45), rings * 0.7);
     }
 
-    if (uMode == 2 && uLayerView == 0) {
-        return float4(c, 1.0);
-    }
+    float shadowLift = (1.0 - lc) * (1.0 - lc) * fShadowLift;
+    float gain = coronaMask * stutterDamp * fSharpness * (1.0 + 0.25 * abs(fConeFlex));
+    float3 outCol = c + (c - wedged) * gain + shadowLift;
 
-    // 4. Косой срез cos(theta) по нормали контура
-    float gx = (uNeighbors == 0) ? ((lne + 2.0 * le + lse) - (lnw + 2.0 * lw + lsw)) : (le - lw);
-    float gy = (uNeighbors == 0) ? ((lsw + 2.0 * ls + lse) - (lnw + 2.0 * ln + lne)) : (ls - ln);
-    float hypG = sqrt(gx * gx + gy * gy);
-    float2 cutNormal = (hypG > 0.001) ? (float2(gx, gy) / hypG) : float2(1.0, 0.0);
-
-    float wN = smoothstep(-0.35, 0.15, dot(float2( 0.0, -1.0), cutNormal));
-    float wS = smoothstep(-0.35, 0.15, dot(float2( 0.0,  1.0), cutNormal));
-    float wW = smoothstep(-0.35, 0.15, dot(float2(-1.0,  0.0), cutNormal));
-    float wE = smoothstep(-0.35, 0.15, dot(float2( 1.0,  0.0), cutNormal));
-
-    float3 wedgedAvg;
-    if (uNeighbors == 0) {
-        const float invSqrt2 = 0.70710678;
-        float wNW = smoothstep(-0.35, 0.15, dot(float2(-invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
-        float wNE = smoothstep(-0.35, 0.15, dot(float2( invSqrt2, -invSqrt2), cutNormal)) * invSqrt2;
-        float wSW = smoothstep(-0.35, 0.15, dot(float2(-invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
-        float wSE = smoothstep(-0.35, 0.15, dot(float2( invSqrt2,  invSqrt2), cutNormal)) * invSqrt2;
-        float wSum = wN + wS + wW + wE + wNW + wNE + wSW + wSE + 0.0001;
-        wedgedAvg = (n * wN + s * wS + w * wW + e * wE + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum;
-    } else {
-        float wSum = wN + wS + wW + wE + 0.0001;
-        wedgedAvg = (n * wN + s * wS + w * wW + e * wE) / wSum;
-    }
-
-    float flexGain = 1.0 + 0.25 * abs(coneFlex);
-    float shadowLift = (1.0 - lc) * (1.0 - lc) * uShadowLift * coronagraph;
-    float gain = coronagraph * coronagraphMask * (uSharpness * motion) * flexGain;
-
-    float3 detailRGB = clamp(c + (c - wedgedAvg) * gain + shadowLift,
-                             float3(lMin, lMin, lMin) * 0.95,
-                             max(c, wedgedAvg) * 1.05 + shadowLift);
-
-    if (uLayerView == 3) {
-        float ring = smoothstep(0.015, 0.0, abs(rEuclid - (0.35 + 0.12 * coneFlex)));
-        float3 euclidCol = detailRGB * 0.60
-                         + float3(0.15, 0.70, 1.0) * coneAperture * 0.30
-                         + float3(1.0, 0.85, 0.20) * ring * 0.75;
-        return float4(saturate(euclidCol), 1.0);
-    }
-
-    return float4(detailRGB, 1.0);
+    return clamp(outCol, lMin * 0.95, max(c, wedged) * 1.05 + shadowLift);
 }
 
-float4 PS_SavePrev(float4 vpos : SV_Position, float2 uv : TexCoord) : SV_Target {
-    return tex2D(ReShade::BackBuffer, uv);
+float PS_StoreHistory(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
+{
+    return Luma(tex2D(ReShade::BackBuffer, uv).rgb);
 }
 
-technique TorusTap_GFX {
-    pass MainOptics {
+technique TorusTap_GFX
+{
+    pass MainOptics
+    {
         VertexShader = PostProcessVS;
-        PixelShader  = PS_TorusTap;
+        PixelShader = PS_TorusTap;
     }
-    pass StoreHistory {
+    pass StoreHistory
+    {
         VertexShader = PostProcessVS;
-        PixelShader  = PS_SavePrev;
+        PixelShader = PS_StoreHistory;
         RenderTarget = texTorusPrev;
     }
 }
+
+
