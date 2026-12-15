@@ -38,4 +38,15 @@ g++ -O2 -std=c++14 -Wall -Wextra -o torustap_gfx.exe torustap_gfx.cpp -ld3d11 -l
 
 ## Лицензия
 
-См. файл `LICENSE` в репозитории.
+
+См. файл `LICENSE`в
+репозитории.
+## Живые тесты в игре (ReShade 6.9.0 / DirectX 11)
+
+Проверено в игре **Pathfinder: Wrath of the Righteous** (`1680x1050`, **AMD Radeon R7 250 GDDR3**, `VEN_1002 DEV_6613`):
+- Основной проход оптики (`pass 0: MainOptics`): **1.493 ms GPU**
+- Диагностический слой **`L1: CORONA`** подтверждает защиту текста и интерфейса от ореолов.
+
+| Меню ReShade и параметры | Маска защиты текста (`L1: CORONA`) | Замер GPU (`1.493 ms`) |
+| :---: | :---: | :---: |
+| ![Меню ReShade](shot_menu.jpg) | ![Маска L1: CORONA](shot_corona.jpg) | ![Статистика GPU](shot_stats.jpg) |
