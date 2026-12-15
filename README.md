@@ -40,3 +40,11 @@ g++ -O2 -std=c++14 -Wall -Wextra -o torustap_gfx.exe torustap_gfx.cpp -ld3d11 -l
 
 См. файл `LICENSE` в репозитории.
 
+### Стресс-тест на лучах и спецэффектах (Warhammer 40,000: Rogue Trader — Осколок К'тан)
+
+Проверка работы коронографа **`L1: CORONA`** на энергетических лучах и вспышках (`1680x1050`, **AMD Radeon R7 250 GDDR3**):
+- **ReShade `pass 0: MainOptics`**: **0.797 ms GPU** прямо в момент прохождения луча через весь экран
+- **ReShade `pass 1: StoreHistory` (`R8` half-res)**: **0.333 ms GPU** (**0.421 MiB** VRAM)
+- Коронограф мгновенно изолирует энергетический луч и готический интерфейс, полностью исключая пересвет и ореолы.
+
+![Стресс-тест на лучах Осколка К'тан — Warhammer 40,000: Rogue Trader](shot_rt_beam.jpg)
