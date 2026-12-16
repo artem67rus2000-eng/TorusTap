@@ -1,4 +1,5 @@
-﻿# TorusTap v7.7 + TorusTap-GFX v1.6
+﻿# TorusTap v7.7 + TorusTap-GFX v1.6 
+ ![TorusTap Layers Demo](demo_layers.gif)
 
 Адаптивный пост-процессор с фазовым управлением на основе модели тороидального генератора и сетевой/системный коммутатор (C++ / DirectX 11 / DXGI / ReShade).
 
