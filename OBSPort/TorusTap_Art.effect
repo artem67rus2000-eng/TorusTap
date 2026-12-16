@@ -1,0 +1,95 @@
+// TorusTap_Art.effect (v1.0) - OBS Studio (obs-shaderfilter) Port
+// S^2 Conformal Edge-Stopping Measure + 4*PI BPM-Synced Rhythmic Envelope
+
+uniform int Art_Mode <
+    string label = "Art Mode (0=Gold Corona, 1=Cyan F-Energy, 2=Neon Cutout, 3=Clean Crisp)";
+    string widget_type = "slider";
+    int minimum = 0; int maximum = 3; int step = 1;
+> = 0;
+
+uniform float BPM <
+    string label = "Music BPM (4*PI Cycle Sync)";
+    string widget_type = "slider";
+    float minimum = 60.0; float maximum = 200.0; float step = 1.0;
+> = 120.0;
+
+uniform float Beat_Pulse <
+    string label = "4*PI Beat Pulse Intensity";
+    string widget_type = "slider";
+    float minimum = 0.0; float maximum = 1.0; float step = 0.05;
+> = 0.65;
+
+uniform float Measure_Scale <
+    string label = "Boundary Sensitivity (sigma_f)";
+    string widget_type = "slider";
+    float minimum = 0.02; float maximum = 0.30; float step = 0.01;
+> = 0.08;
+
+uniform float Base_Dimming <
+    string label = "Background Dimming (Art Modes)";
+    string widget_type = "slider";
+    float minimum = 0.0; float maximum = 1.0; float step = 0.05;
+> = 0.70;
+
+float Luma(float3 c) { return dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722)); }
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = v_in.uv;
+    float2 px = uv_pixel_interval;
+    float4 src = image.Sample(textureSampler, uv);
+    float3 c = src.rgb;
+    float lc = Luma(c);
+
+    // Conformal stereographic factor lambda(r) = 2 / (1 + r^2)
+    float2 pSphere = (uv * 2.0 - 1.0) * float2(1.0, px.x / max(px.y, 1e-6));
+    float r2 = dot(pSphere, pSphere);
+    float invLambda2 = 0.25 * (1.0 + r2) * (1.0 + r2);
+
+    float3 n = image.Sample(textureSampler, uv + float2(0.0, -px.y)).rgb;
+    float3 s = image.Sample(textureSampler, uv + float2(0.0,  px.y)).rgb;
+    float3 w = image.Sample(textureSampler, uv + float2(-px.x, 0.0)).rgb;
+    float3 e = image.Sample(textureSampler, uv + float2( px.x, 0.0)).rgb;
+
+    float ln = Luma(n), ls = Luma(s), lw = Luma(w), le = Luma(e);
+    float2 grad = float2(le - lw, ls - ln) * 0.5;
+    float fMeasure = (dot(grad, grad) * invLambda2) / max(0.0002, Measure_Scale * Measure_Scale);
+    float wPerelman = exp(-fMeasure);
+    float edgeMask = 1.0 - wPerelman;
+
+    // 4*PI rhythmic envelope synced to BPM (2 full bars per 4*PI cycle)
+    float beatsPerSec = BPM / 60.0;
+    float theta = fmod(elapsed_time * beatsPerSec * 1.5707963, 12.5663706);
+    float beatWave = (0.4 + 0.6 * (0.5 * (1.0 - cos(0.5 * theta)))) * abs(sin(0.5 * theta));
+    float pulse = lerp(1.0, 0.35 + 1.15 * beatWave, Beat_Pulse);
+
+    float3 bg = c * (1.0 - Base_Dimming);
+
+    if (Art_Mode == 0)
+    {
+        // Golden Corona on Dark
+        float3 gold = float3(1.0, 0.80, 0.18) * (edgeMask * 1.45 * pulse);
+        return float4(saturate(bg + gold), src.a);
+    }
+    if (Art_Mode == 1)
+    {
+        // Perelman-Inspired Cyan Topography with Black Boundary Cuts
+        float negLapS2 = -((ln + ls + lw + le) - 4.0 * lc) * invLambda2;
+        float fDensity = (2.0 * abs(negLapS2) + fMeasure) * wPerelman;
+        float3 cyan = lerp(float3(0.04, 0.06, 0.14), float3(0.12, 0.95, 0.88), saturate(fDensity * 6.5 * pulse));
+        return float4(saturate(cyan * wPerelman), src.a);
+    }
+    if (Art_Mode == 2)
+    {
+        // Neon Surgery Cutout
+        float band = 4.0 * wPerelman * edgeMask;
+        float3 neon = lerp(float3(0.95, 0.18, 0.55), float3(0.20, 0.85, 1.0), 0.5 + 0.5 * sin(0.5 * theta));
+        return float4(saturate(bg + neon * band * 1.6 * pulse), src.a);
+    }
+
+    // Mode 3: Clean Conformal Crispness synced to Beat
+    float3 ringMean = 0.25 * (n + s + w + e);
+    float boundaryBand = 4.0 * wPerelman * edgeMask;
+    float3 outCol = lerp(c, ringMean, 0.35 * wPerelman) + (c - ringMean) * (0.75 * pulse) * boundaryBand;
+    return float4(saturate(outCol), src.a);
+}
