@@ -28,7 +28,8 @@ Shader "Hidden/TorusTapGFX"
             int _Mode, _DiagLayer, _Profile;
             float _Sharpness, _ConeFlex, _CoronaEdge, _ShadowLift;
 
-            float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+            float Luma(float3 c) { return dot(max(c, 0.0), float3(0.2126, 0.7152, 0.0722)); }
+            float ToneCompress(float l) { return l / (1.0 + l); }
 
             fixed4 frag(v2f_img i) : SV_Target
             {
@@ -62,9 +63,11 @@ Shader "Hidden/TorusTapGFX"
                     lMax = max(lMax, max(max(lnw, lne), max(lsw, lse)));
                 }
 
-                float motion = abs(lc - tex2D(_PrevTex, uv).r);
-                float stutterDamp = (_Mode == 0) ? (1.0 - smoothstep(0.06, 0.24, motion) * 0.65) : 1.0;
-                float coronaMask = (_Mode == 0) ? (1.0 - smoothstep(_CoronaEdge * 0.5, _CoronaEdge, lMax - lMin)) : 1.0;
+                float motion = abs(ToneCompress(lc) - tex2D(_PrevTex, uv).r);
+                float stutterDamp = (_Mode == 0) ? (1.0 - smoothstep(0.04, 0.16, motion) * 0.65) : 1.0;
+
+                float normContrast = (lMax - lMin) / max(lMax, 0.25);
+                float coronaMask = (_Mode == 0) ? (1.0 - smoothstep(_CoronaEdge * 0.5, _CoronaEdge, normContrast)) : 1.0;
 
                 float2 grad = float2(le - lw, ls - ln);
                 float2 normal = (length(grad) > 0.001) ? (grad / length(grad)) : float2(1.0, 0.0);
@@ -89,10 +92,11 @@ Shader "Hidden/TorusTapGFX"
                 float3 wedged = sumCol / max(sumW, 0.0001);
 
                 if (_DiagLayer == 1) return fixed4(lerp(c * 0.45, float3(1.0, 0.82, 0.18), 1.0 - coronaMask), 1.0);
-                if (_DiagLayer == 2) return fixed4(lerp(c * 0.45, float3(0.15, 0.75, 1.0), saturate(motion * 4.0)), 1.0);
+                if (_DiagLayer == 2) return fixed4(lerp(c * 0.45, float3(0.15, 0.75, 1.0), saturate(motion * 5.0)), 1.0);
                 if (_DiagLayer == 3) return fixed4(lerp(c * 0.75, float3(0.25, 0.95, 0.45), smoothstep(0.92, 0.99, sin(rEuclid * 48.0)) * 0.7), 1.0);
 
-                float shadowLift = (1.0 - lc) * (1.0 - lc) * _ShadowLift;
+                float lcSafe = saturate(lc);
+                float shadowLift = (1.0 - lcSafe) * (1.0 - lcSafe) * _ShadowLift;
                 float gain = coronaMask * stutterDamp * _Sharpness * (1.0 + 0.25 * abs(_ConeFlex));
                 return fixed4(clamp(c + (c - wedged) * gain + shadowLift, lMin * 0.95, max(c, wedged) * 1.05 + shadowLift), 1.0);
             }
@@ -105,7 +109,11 @@ Shader "Hidden/TorusTapGFX"
             #pragma fragment fh
             #include "UnityCG.cginc"
             sampler2D _MainTex;
-            float fh(v2f_img i) : SV_Target { return dot(tex2D(_MainTex, i.uv).rgb, float3(0.2126, 0.7152, 0.0722)); }
+            float fh(v2f_img i) : SV_Target
+            {
+                float l = dot(max(tex2D(_MainTex, i.uv).rgb, 0.0), float3(0.2126, 0.7152, 0.0722));
+                return l / (1.0 + l);
+            }
             ENDCG
         }
     }
