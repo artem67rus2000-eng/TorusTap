@@ -1,40 +1,45 @@
-# TorusTap v2.0 (Network Governor + TorusTap-GFX)
-![TorusTap Layers Demo](demo_layers.gif)
+﻿# TorusTap v2.2
 
-Адаптивный сетевой стабилизатор (C++17) и сверхлёгкий пространственно-временной пост-процессинг для **ReShade / Unity / OBS** (HLSL), спроектированный для систем с ограниченным бюджетом видеопамяти (проверено на **AMD Radeon R7 250 2 ГБ GDDR3**).
+Lightweight, zero-VRAM post-processing shaders for ReShade (DX11) and an adaptive network telemetry governor built and validated on legacy low-end hardware (**AMD Radeon R7 250 2 GB GDDR3**, `1680×1050`, 8 Mbit ADSL).
 
----
+## 1. Graphics Stack (ReShade, DX11)
 
-## 1. Графический стек (`TorusTap_Unified.fx` v2.0)
+Two single-pass, **0.000 MiB VRAM** shaders designed to stay well under 1 ms on 2014-era GDDR3 hardware (alongside the 2-pass `TorusTap_Unified.fx` temporal profile):
 
-Объединяет пространственную фильтрацию на конформной $S^2$-сетке ($n=2$, $\lambda(r) = \frac{2}{1 + r^2}$, $\Delta_{S^2} u = \lambda^{-2}\Delta u$) с по-пиксельной экспоненциальной мерой остановки границ $w = e^{-f}$ ($f = |\nabla_{S^2} u|^2 / \sigma_f^2$) и $4\pi$-периодической временной огибающей по межкадровой разности (`t − 1`) в half-res буфере истории `R8`.
+- **`TorusTap_TransistorLayers.fx`** — Edge-preserving "coronagraph" contrast pass with adjustable bright-UI protection (`uiGuardLow` / `uiGuardHigh`).
+  - *Pathfinder: Wrath of the Righteous* (`1680×1050`, DX11): **`0.314 ms GPU`**, `0.000 MiB` VRAM.
+  - *Deep Rock Galactic* (`1680×1050`, DX11): **`0.714 ms GPU`** (`MainPass`) vs **`2.905 ms GPU`** for legacy `TorusTap_GFX` (**4× faster** on the same scene).
+- **`TorusTap_OrigamiSphere.fx`** — Isometric mountain/valley crease filter (`k / (1 + |k|)`) with zero global luminance drift (`0.000000` conservation drift): **`0.545 ms GPU`**, `0.000 MiB` VRAM.
 
-*(Архитектурное примечание: термины «поток Риччи» и «мера Перельмана» используются как инженерная метафора для градиентно-взвешенной фильтрации; $w = e^{-f}$ и $-\Delta_{S^2} u$ являются локальными по-пиксельными суррогатами).*
+## 2. Network Governor (`Experimental/torustap_p2d_circle.cpp`)
 
-### Замеры производительности на AMD Radeon R7 250 (`1680×1050`, DirectX 11)
+An adaptive display-signal smoothing and gating loop (`Back-EMF` induction + 2D Perelman functional inscribed in a Euclidean circle + `B × Y` barrier).
 
-| Шейдер | Проходы | Время GPU | VRAM | Примечание |
-| :--- | :--- | :--- | :--- | :--- |
-| **`TorusTap_Perelman.fx`** (`v1.8`) | 1 (`PerelmanS2`) | **`0.521 ms`** | `0.000 MiB` | Stateless-проход, ускорение на 28% за счёт 1 `exp()` |
-| **`TorusTap_Unified.fx`** (`v2.0`) | 2 (`UnifiedOptics` + `MobiusHistory`) | **`0.674–1.062 ms`** | `0.421 MiB` | `0.443–0.727 ms` + `0.231–0.335 ms` (`840×525 R8`) |
+> **Important honesty note:** The network governor **smooths the displayed signal — it does not reduce physical packet RTT**. All barrier decisions (`B × Y`) are evaluated strictly on **raw probes** (logged alongside the smoothed output so real channel degradation is never masked).
 
----
+### Validation Results (`N=600` per log, `1 Hz` polling, `probe_timeout = 400 ms`)
 
-## 2. Сетевой контур (`torustap.cpp` + триггерная `4π`-петля Мёбиуса)
+| Dataset | Role | Raw RMS Jitter | After (`torustap_p2d_circle`) | Reduction | Barrier Activity |
+|---|---|---|---|---|---|
+| `ping_log.csv` (Calm morning) | Design / iteration | `28.13 ms` | **`2.68 ms`** | **`−90.47%`** | `70 / 600` (`11.7%` — sleeps in quiet windows) |
+| `ping_log_holdout.csv` (Evening + YouTube) | Design / iteration | `102.78 ms` | **`10.23 ms`** | **`−90.05%`** | `297 / 600` (`49.5%`) |
+| `ping_log_fresh.csv` (Dec 16 holdout) | Design / iteration | `86.86 ms` | **`9.10 ms`** | **`−89.52%`** | `298 / 600` (`49.7%`) |
+| **`ping_log_v22_holdout.csv` (Dec 17)** | **Zero-tuning independent holdout** | `83.02 ms` | **`9.28 ms`** | **`−88.82%`** | `194 / 600` (`32.3%`) |
 
-Per-node EMA-профили (`alpha = 0.02`, робастная $\sigma$ через MAD) с однонаправленным $4\pi$-контуром и противофазным вычитанием полупетлевой невязки $(x_t - x_{t-\pi})/2$ при пробое порога `BREAK`.  
-*(Примечание по измерениям: сырой сборщик ICMP фиксирует пакеты до 4000 мс; в ядре `torustap` установлен порог `probe_timeout = 400 ms`, поэтому живые выбросы > 400 мс отсекаются как пробой, не смещая EMA-базу).*
+*(Note: logs 1–3 were used during architectural exploration; log 4 was collected after freezing all parameters in `torustap_p2d_circle.cpp`.)*
 
-### Валидация на двух независимых реальных логах (`N=600` каждый, `8.8.8.8` / `1.1.1.1`)
+## 3. Design Notes & Ablation Results
 
-| Режим канала | Потери / Таймауты | Медиана RTT | Реальный Max RTT | Исходный RMS-джиттер | После `4π`-петли | Снижение RMS | Карантины (`8.8.8.8` / `1.1.1.1`) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Утренний (`ping_log.csv`)** | `1.17%` (`7/600`, одиночные) | `43 / 55 ms` | `237 ms` | `28.13 ms` | **`8.81 ms`** | **`-68.67%`** | `0 / 0` (ноль ложных срабатываний) |
-| **Вечерний holdout (`ping_log_holdout.csv`, YouTube)** | `4.83%` (`29/600` + `8` > 400 ms) | `57 ms` | `725 ms` | `102.78 ms` | **`58.55 ms`** | **`-43.04%`** | `5 / 0` (фейловер на сериях потерь `8.8.8.8`) |
+- **Three-tier probe classification (`probe_timeout = 400 ms`):** replies `<= 400 ms` are classified as *live samples*; replies in `400–4000 ms` as *spikes (`TIMEOUT_SPIKE`)*; replies `> 4000 ms` or losses as *timeouts (`TIMEOUT`)*. Both spikes and timeouts are clamped to `250.00 ms` in the display smoothing loop.
+- **Convergence plateau (`~88.8%–90.5%`):** Replacing the 2D Perelman bracket with counter-rotating infinity lobes (`torustap_infinity_loop.cpp`: `88.84%` on log 4) or Neumann–Seeliger exponential screening + Charlier density (`torustap_seeliger.cpp`: `88.82%` on log 4) yields identical results within `0.02–0.09` percentage points. At peak deviations `tanh` saturates (`gain ≈ 1.0`), confirming we have reached the structural ceiling of a 1 Hz discrete barrier filter. `torustap_p2d_circle.cpp` is kept as the canonical `v2.2` baseline.
+- **Negative result — 1D origami tile collapse (`torustap_origami_infinity.cpp`):** Porting 2D spatial origami collapse (`iso_fold >= 0.22`) into 1D ping telemetry dropped suppression to `76.02%–86.08%` because sustained timeout plateaus (`uX ≈ uY`) close the crease prematurely. Origami folding belongs strictly in 2D/3D spatial shaders (`TorusTap_OrigamiSphere.fx`), not 1D time series.
+- **Negative result — Piecewise `sincos` approximation (`TorusTap_Unified_Piecewise.fx`):** Replacing `sincos` with 4 linear segments in HLSL (`1.069 ms GPU`) yielded no speedup over hardware `MUFU` (`0.674–1.062 ms`), proving GDDR3 is bottlenecked by `6× tex2D` memory bandwidth.
 
----
+See [VALIDATION.md](VALIDATION.md) for the full reproducibility checklist and raw CSV logs.
 
-## 3. Дополнительные порты в репозитории
-- **`OBSPort/TorusTap_Art.effect`** — художественный VJ-шейдер для **OBS Studio (`obs-shaderfilter`)** с 4 режимами (`Golden Corona`, `Cyan F-Energy`, `Neon Cutout`, `Clean Crisp`) и синхронизацией $4\pi$-ритма с **BPM**.
-- **`UnityPort/`** — C# и HLSL интеграция для Unity (Built-in / URP) с автовыбором форматов `R8 -> RHalf -> ARGB32`.
-- **`Experimental/`** — исследовательские прототипы (включая кусочно-линейную 4-сегментную огибающую без `sin`/`cos`).
+## 4. Roadmap (`v3.0` Architecture Blueprint)
+
+All research blueprints for the next major version (`v3.0` — live background Windows QoS/packet governor) are preserved in [`v3_0_Prototype/`](v3_0_Prototype/):
+- **Counter-Rotating Coils (`A1+` / `A2−`) & Golden Ratio Coupling ($\varphi \approx 1.618$):** Incommensurate coil speeds (`1 : φ⁻¹`) and golden flux split (`61.8%` core damping / `38.2%` bottom return arc to `B1` rotor) eliminate manual decay constants (`torustap_golden_v3.cpp`).
+- **Four Circulation Flows & Willmore / Möbius Intersection:** Laminar `Node 0` bypass, opposing vortex streams, one-way `L+ / L−` core channels, and bottom rotor drainage (`DESIGN_V3.md`).
+- **Gardner Fibonacci Diagonal Shear (`3/8` vs `2/5`):** Cassini parity slit (`torustap_gardner_shear.cpp`).
