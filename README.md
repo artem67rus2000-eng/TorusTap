@@ -1,4 +1,6 @@
 ﻿# TorusTap v2.2
+![TorusTap Before and After](TorusTap_Before_After.png)
+<img width="3368" height="1104" alt="TorusTap_Before_After" src="https://github.com/user-attachments/assets/2a0837b3-12bf-4893-89ff-a2c8a38db214" />
 
 Lightweight, zero-VRAM post-processing shaders for ReShade (DX11) and an adaptive network telemetry governor built and validated on legacy low-end hardware (**AMD Radeon R7 250 2 GB GDDR3**, `1680×1050`, 8 Mbit ADSL).
 
