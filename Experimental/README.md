@@ -1,16 +1,13 @@
-﻿# Experimental Prototypes
+# TorusTap Experimental Lab (v3.2-exp)
 
-**v2.1 candidate status:** `validated` (see [../VALIDATION.md](../VALIDATION.md) and `../ping_log_fresh.csv`).  
-**v2.2 candidate status:** `in progress` (`torustap_willmore_mobius.cpp` & `TorusTap_Willmore.fx` — awaiting fourth independent holdout run).
+Experimental single-pass HLSL shaders (`0.000 MiB VRAM`) and native Win32/GDI C++ geometric visualizers.
 
-## Validated in `v2.1`
-1. **`torustap_full_dual.cpp`** — Dual-loop network stabilizer (`4π` Möbius envelope + 4-valve differential core `A1+`, `A2−`, `L+`, `L−`, `Node 0` deadzone, anti-sawtooth detector): **`−84.14%`** (morning), **`−83.29%`** (evening), **`−83.05%`** (fresh holdout).
-2. **`TorusTap_TransistorLayers.fx`** — Single-pass lightweight profile (`0.314 ms GPU` in *Pathfinder*, `0.714 ms GPU` in *Deep Rock Galactic*, `0.000 MiB` VRAM).
-3. **`TorusTap_OrigamiSphere.fx`** — Isometric mountain/valley crease shader (`0.545 ms GPU`, `0.000 MiB` VRAM, zero global drift).
+## Shaders (`Experimental/*.fx`)
+- **`TorusTap_AdaptiveGPU.fx`**: Unified single-pass shader with `Lite (Radeon R7 250 / Low-End)` and `Ultra (Modern GPU)` profiles, golden-ratio nested fractal brackets (`1.0 -> 1.618 -> 2.618 -> 4.236`), Z-buffer silhouette occlusion guard, floating pivot auto-balance (`I-Z-Y` wedge), and `UI Guard`.
+- **`TorusTap_DepthFractal.fx`**: Z-buffer silhouette-aware golden fractal pass.
+- **`TorusTap_WheelerGolden.fx`**: Dual-ring (`1.0` / `1.618`) shader with C1 smootherstep bridge and noise floor suppression.
 
-## `v2.2` Prototypes (Bending Energy / Willmore Curvature)
-4. **`torustap_willmore_mobius.cpp`** — Minimizes second-difference bending curvature ($W \propto H^2$) inside the `4π` Möbius phase loop: **`−85.78%`** (morning), **`−84.90%`** (evening), **`−85.40%`** (fresh holdout, smoothed peak `106.52 ms`).
-5. **`TorusTap_Willmore.fx`** — Single-pass GPU shader minimizing directional mean curvature $H^2 = H_x^2 + H_y^2$ with `Node 0` deadzone and `uiGuard`.
-
-## v3.0 Blueprint & Golden Ratio Check
-7. **`DESIGN_V3.md` & `torustap_golden_v3.cpp`** — Counter-rotating coils (`A1+` / `A2−`) with incommensurate golden-ratio speeds (`1 : φ⁻¹`) and golden flux split (`61.8%` core / `38.2%` bottom return arc): **`90.43% / 90.03% / 89.48% / 88.71%`** without manual decay constants (reserved for `v3.0` live background service).
+## Interactive C++ Geometry Visualizers (`Experimental/*.cpp`)
+- **`twin_well_euclid_viewer.cpp`**: Twin-well (`Z-` / `Z`) symmetry around inflection node `R(0,0)` with free-floating pivot `I(t)` and active wedge `(I-Z-Y)` intersection solver.
+- **`mobius_r2_r3_viewer.cpp`**: Co-rotating 3D ribbon (`C+` on edge <-> `C-` flat on plane) with golden ratio scaling (`R2 = 1.618 R1`) and seamless Wheeler bridge.
+- **`nvidia_frame_warp_viewer.cpp`**: Reference visualization of projective homography + `1/Z` parallax + disocclusion hole for side-by-side mathematical comparison.
