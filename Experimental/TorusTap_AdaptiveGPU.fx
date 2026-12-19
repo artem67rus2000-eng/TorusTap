@@ -18,16 +18,16 @@ uniform float fGoldenSelfSim <
     ui_label = "Golden Self-Similarity (0.618)";
 > = 0.618;
 
-uniform float fPivotBalance <
+uniform float fKeelBalance <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 1.0; ui_step = 0.05;
-    ui_label = "Floating Pivot I (Shadow Contrast Balance)";
+    ui_label = "Keel Roll Stabilizer (Bottom Rims)";
 > = 0.45;
 
 uniform float fHighlightProtect <
     ui_type = "slider";
     ui_min = 0.30; ui_max = 0.90; ui_step = 0.02;
-    ui_label = "Highlight Roll-Off Threshold (Anti-Bloom)";
+    ui_label = "Outer Rim (-) Anti-Bloom Limit";
 > = 0.55;
 
 uniform float fDepthGuard <
@@ -39,8 +39,8 @@ uniform float fDepthGuard <
 uniform float fNoiseFloor <
     ui_type = "slider";
     ui_min = 0.0; ui_max = 0.08; ui_step = 0.005;
-    ui_label = "Texture Ripple Floor";
-> = 0.022;
+    ui_label = "Dipole Eye Shutter Floor (Y-Gate)";
+> = 0.032;
 
 float GetLuma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float FractalKernel(float x, float tau) { float s = x / max(tau, 1e-4); return x * rsqrt(1.0 + s * s); }
@@ -72,14 +72,18 @@ float4 PS_AdaptiveGPU(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV
     float M1 = (lR * wR + lL * wL + lD * wD + lU * wU) / wSum;
     float silSafe = saturate(wSum * 0.25);
 
+    // C+ Edge Bypass: ??? ?????? ?????? ????????? ??????? ??? ??????? ?????????
+    float edgeSpike = saturate(abs(L0 - M1) * 4.5);
+    float edgeBypass = 1.0 - 0.55 * edgeSpike;
+
     float m2_1 = GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2( px2.x,  px2.y)).rgb);
     float m2_2 = GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-px2.x, -px2.y)).rgb);
     float m2_3 = GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2( px2.x, -px2.y)).rgb);
     float m2_4 = GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-px2.x,  px2.y)).rgb);
     float M2 = 0.25 * (m2_1 + m2_2 + m2_3 + m2_4);
 
-    float d0 = (L0 - M1) * smoothstep(fNoiseFloor, fNoiseFloor * 3.0 + 1e-4, abs(L0 - M1));
-    float d1 = (M1 - M2) * silSafe;
+    float d0 = L0 - M1;
+    float d1 = (M1 - M2) * silSafe * edgeBypass;
     float psi = fGoldenSelfSim;
     float fractalOut = 0.0;
 
@@ -102,21 +106,26 @@ float4 PS_AdaptiveGPU(float4 pos : SV_Position, float2 texcoord : TEXCOORD) : SV
             GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-px4.x, -px4.y)).rgb) +
             GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2( px4.x, -px4.y)).rgb) +
             GetLuma(tex2D(ReShade::BackBuffer, texcoord + float2(-px4.x,  px4.y)).rgb));
-        float d2 = (M2 - M3) * silSafe;
-        float d3 = (M3 - M4) * silSafe;
+        float d2 = (M2 - M3) * silSafe * edgeBypass;
+        float d3 = (M3 - M4) * silSafe * edgeBypass;
         float in3 = FractalKernel(d3, 0.055);
         float in2 = FractalKernel(d2 + psi * in3, 0.055);
         float in1 = FractalKernel(d1 + psi * in2, 0.055);
         fractalOut = FractalKernel(d0 + psi * in1, 0.055);
     }
 
-    // ?????? ?????? ?? ????????? (Anti-Bloom) ? ??????? ????? ?? ????? UI ??? ????????
+    // ????????? ?????? ?????? Y (??????????? ??? ?? ?????? ????????) + ??????????? ????????
+    float sigY = max(abs(d0), abs(d1));
+    float shutterEye = smoothstep(fNoiseFloor, fNoiseFloor * 2.5 + 1e-4, sigY);
+    fractalOut *= (shutterEye * shutterEye);
+
+    // ??????? ????? (-) ?? ????????? + ?????? ??????? ???????????? ????? ??????????
     float maxLum = max(L0, M1);
-    float highlightRollOff = 1.0 - smoothstep(fHighlightProtect, 0.88, maxLum);
-    float shadowGain = 1.0 + clamp((0.5 - M1) * fPivotBalance, 0.0, 0.35);
+    float outerRimNeg = 1.0 - smoothstep(fHighlightProtect, 0.88, maxLum);
+    float keelRestore = 1.0 + clamp((0.5 - M1) * fKeelBalance, -0.25, 0.35);
     float delta = (fractalOut >= 0.0)
-        ? (fractalOut * highlightRollOff)
-        : (fractalOut * shadowGain * (1.0 - smoothstep(0.75, 0.95, maxLum)));
+        ? (fractalOut * outerRimNeg * keelRestore)
+        : (fractalOut * keelRestore * (1.0 - smoothstep(0.75, 0.95, maxLum)));
 
     return float4(saturate(c0 + clamp(delta * fGlobalGain, -0.10, 0.10)), 1.0);
 }
