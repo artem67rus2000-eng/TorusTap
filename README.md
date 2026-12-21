@@ -1,6 +1,5 @@
-﻿# TorusTap v2.2
-![TorusTap Before and After](TorusTap_Before_After.png)
-<img width="3368" height="1104" alt="TorusTap_Before_After" src="https://github.com/user-attachments/assets/2a0837b3-12bf-4893-89ff-a2c8a38db214" />
+# TorusTap v4.1
+
 
 Lightweight, zero-VRAM post-processing shaders for ReShade (DX11) and an adaptive network telemetry governor built and validated on legacy low-end hardware (**AMD Radeon R7 250 2 GB GDDR3**, `1680×1050`, 8 Mbit ADSL).
 
@@ -45,3 +44,10 @@ All research blueprints for the next major version (`v3.0` — live background W
 - **Counter-Rotating Coils (`A1+` / `A2−`) & Golden Ratio Coupling ($\varphi \approx 1.618$):** Incommensurate coil speeds (`1 : φ⁻¹`) and golden flux split (`61.8%` core damping / `38.2%` bottom return arc to `B1` rotor) eliminate manual decay constants (`torustap_golden_v3.cpp`).
 - **Four Circulation Flows & Willmore / Möbius Intersection:** Laminar `Node 0` bypass, opposing vortex streams, one-way `L+ / L−` core channels, and bottom rotor drainage (`DESIGN_V3.md`).
 - **Gardner Fibonacci Diagonal Shear (`3/8` vs `2/5`):** Cassini parity slit (`torustap_gardner_shear.cpp`).
+
+## Architecture v4.1 — Symmetric Keel Roll Bridge $(P, P^{-1})$ & ALU Micro-Optimizations
+- **Closed Symmetric Predicate Pair $(P, P^{-1})$:**
+  - **Direct Upper Rim Predicate $P(L_{\max}, L_{\min})$:** Attenuates positive gain as luminance approaches clipping (`fHighlightProtect`), preventing bloom and washout on bright white backgrounds.
+  - **Inverse Lower Keel Predicate $P^{-1}(L_{\max}, L_{\min}) \equiv P(L_{\min}, L_{\max})$ & `shadowGuard`:** Swaps the shadow/highlight roles on the lower keel rails to stabilize exposure roll and preserve stone/armor detail in deep dark scenes without crushing shadows into pure black.
+- **Branchless Quadratic Gradient Rotor ($\Delta^2$):** Aligns secondary golden-ratio taps along diagonal edges proportionally to squared gradient energy while collapsing to zero ($\Delta^2 \to 0$) on flat textures for zero idle shimmer.
+- **GCN 1.0 / Low-End ALU Micro-Optimizations (`0.000 MiB VRAM`):** Uses fused multiply-rsqrt (`x * t * rsqrt(t * t + x * x)`), hardware `sincos()`, and fast reciprocal depth weighting (`rcp()`) instead of transcendental `exp()`.
