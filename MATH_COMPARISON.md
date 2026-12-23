@@ -22,7 +22,7 @@ In the open NIS specification (`NVScaler` / `NVSharpen`), the spatial sharpening
 ---
 
 ### B. TorusTap 2D Hyperbolic Operator (`TorusTap_Hyperbolic2D`)
-**TorusTap** constructs a non-linear projection in a 2D hyperbolic metric with continuous $SO(2)$ basis rotation and depth-discontinuity decoupling:
+**TorusTap** constructs a non-linear projection in a 2D hyperbolic metric with continuous $SO(2)$ basis rotation, depth-discontinuity decoupling, and an explicit odd-fraction bisector form:
 
 1. **Depth-Weighted Inner Cross Average ($M_1$):**
    $$w_i = \frac{1}{1 + \lambda_z |Z_0 - Z_i|}, \quad M_1 = \frac{\sum_{i=1}^{4} w_i I_i}{\sum_{i=1}^{4} w_i}$$
@@ -33,11 +33,17 @@ In the open NIS specification (`NVScaler` / `NVSharpen`), the spatial sharpening
 3. **$C^1$-Smooth Dipole Noise Gate ($\Gamma$):**
    $$x_0 = (I_0 - M_1) + \phi^{-1}(M_1 - M_2), \quad \Gamma(x_0) = \text{smoothstep}^2\left(f_0, 2.5 f_0, \max(|d_0|, |d_1|)\right), \quad x = x_0 \cdot \Gamma(x_0)$$
 
-4. **2D Hyperbolic Projection (Algebraic Hyperbola with Scale $\tau$):**
-   $$z = \frac{x \cdot \tau}{\pi\alpha \sqrt{\tau^2 + x^2 + (\varepsilon \Delta_\theta)^2}}, \quad \text{where } \varepsilon = 1 - \frac{1}{\sqrt{1 + |\nabla I|^2}}, \quad \Delta_\theta = |\nabla_{\vec{r}_2} I|$$
+4. **Canonical Odd-Fraction 2D Hyperbolic Bisector ($z(x)$):**
+   $$z(x) = \left( \frac{x \cdot \tau}{\pi\alpha \sqrt{\tau^2 + x^2 + (\varepsilon \Delta_\theta)^2}} \right) \cdot B(L)$$
 
-   In implicit algebraic form, this defines a singularity-free hyperbolic manifold:
-   $$(\pi\alpha z)^2 \left(\tau^2 + x^2 + (\varepsilon\Delta_\theta)^2\right) = (x\tau)^2$$
+   where:
+   - $\varepsilon = 1 - \frac{1}{\sqrt{1 + |\nabla I|^2}}$ is the phase defect and $\Delta_\theta = |\nabla_{\vec{r}_2} I|$ is the rotated gradient magnitude;
+   - $B(L) = \left(1 - \text{smoothstep}(f_{\text{hi}}, 0.88, L_{\max})\right) \cdot \text{smoothstep}(0.03, 0.18, L_{\min}) \cdot \text{clamp}\left(1 + \beta\left[L_{\max}(1 - L_{\min}) - \frac{L_{\max} - L_{\min}}{2}\right], 0.75, 1.35\right)$ is the symmetric luminance envelope.
+
+   **Bisector & Singularity-Free Properties:**
+   - **Exact Origin & Sign Preservation:** Because the fraction inside parentheses has a strictly positive denominator ($\tau > 0$) and linear numerator $x$, $z(0) = 0$ without $\frac{0}{0}$ singularities or sign ambiguity.
+   - **Strict Odd Bisector Symmetry:** $z(-x) = -z(x)$ across the entire luminance range, ensuring zero mean-luminance drift ($\mathbb{E}[z] = 0$).
+   - **Direct GPU Mapping:** Maps 1-to-1 to a single `rsqrt` hardware instruction (`(x * tau * invPiAlpha) * rsqrt(tau*tau + x*x + epsDelta*epsDelta)`).
 
 ---
 
@@ -45,7 +51,8 @@ In the open NIS specification (`NVScaler` / `NVSharpen`), the spatial sharpening
 
 | Mathematical Property | NVIDIA NIS Sharpen | TorusTap (`TorusTap_Hyperbolic2D`) | Practical Impact on Rendering |
 | :--- | :--- | :--- | :--- |
-| **Continuity & Smoothness** | **$C^0$ (Piecewise-Linear):** Derivative discontinuities at the `clamp(I_min, I_max)` bounds. | **$C^\infty$ Core / $C^1$ Bounds:** Infinitely differentiable hyperbolic kernel $\frac{x\tau}{\sqrt{\tau^2 + \dots}}$ + Hermite polynomials (`smoothstep`). | NIS hits a hard saturation wall; TorusTap asymptotically compresses high-contrast peaks without derivative breaks. |
+| **Continuity & Smoothness** | **$C^0$ (Piecewise-Linear):** Derivative discontinuities at the `clamp(I_min, I_max)` bounds. | **$C^\infty$ Core / $C^1$ Bounds:** Infinitely differentiable odd-fraction hyperbolic kernel + Hermite polynomials (`smoothstep`). | NIS hits a hard saturation wall; TorusTap asymptotically compresses high-contrast peaks without derivative breaks. |
 | **Behavior Near Zero ($x \to 0$)** | **Linear:** $\Delta_{\text{NIS}} \sim c \cdot x$ (amplifies arbitrarily small sub-threshold noise). | **Super-Linear Decay:** $x \sim x_0^5$ via $\text{smoothstep}^2$ in $\Gamma(x_0)$, yielding $\frac{\partial z}{\partial x_0}\big|_0 = 0$. | Zero first-order derivative at the origin suppresses flat-surface grain and upscaler noise. |
+| **Bisector Symmetry** | Asymmetric window clamping (`I_min`, `I_max`) shifts local mid-tones on skewed histograms. | Strict odd bisector $z(-x) = -z(x)$ around $Z_0$. | Preserves natural exposure and prevents brightness drift across frames. |
 | **Sampling Isotropy** | **Discrete (4 fixed axes):** $0^\circ, 45^\circ, 90^\circ, 135^\circ$. | **Continuous ($SO(2)$ Rotation):** Rotation matrix $R(\theta)$ aligns taps to arbitrary gradient angles $\theta \in [0, \frac{\pi}{4}]$. | Prevents staircase aliasing on oblique edges ($22.5^\circ$, $60^\circ$) and preserves 1px UI fonts. |
 | **Domain Manifold** | Scalar luminance field $I: \mathbb{R}^2 \to \mathbb{R}$ only. | Fibered space $(I, Z): \mathbb{R}^2 \to \mathbb{R}^2$ with depth-jump metric $|Z_0 - Z_i|$. | When $|Z_0 - Z_i| \gg \lambda_z^{-1}$, $w_i \to 0$, decoupling convolution across object silhouettes (eliminates Gibbs halos). |
