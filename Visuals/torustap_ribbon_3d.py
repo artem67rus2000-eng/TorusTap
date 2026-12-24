@@ -1,4 +1,4 @@
-import math
+﻿import math
 import tkinter as tk
 
 PHI = 1.61803398875
@@ -7,7 +7,7 @@ INV_PI_ALPHA = 1.0 / (math.pi * (PHI - 1.0))
 class TorusTapRibbonSignals3D:
     def __init__(self, root):
         self.root = root
-        self.root.title("TorusTap — 3D Hyperbolic Ribbon: Internal (z=0) & External (+z / -z) Signals")
+        self.root.title("TorusTap — Точная 3D-лента: внутренний (z=0) и внешние (+z / -z) сигналы")
         self.root.configure(bg="#0d0f14")
 
         self.yaw = 0.65
@@ -30,10 +30,10 @@ class TorusTapRibbonSignals3D:
         ctrl = tk.Frame(root, bg="#161922", pady=8)
         ctrl.pack(fill=tk.X)
 
-        self._add_slider(ctrl, "Hyperbolic Curvature (Tau):", self.tau_var, 0.02, 0.30, 0.01)
-        self._add_slider(ctrl, "Matrix Twist (0.5 = Mobius):", self.twist_var, 0.0, 1.0, 0.05)
-        self._add_slider(ctrl, "Protective Envelope B(L):", self.env_var, 0.20, 1.0, 0.05)
-        self._add_slider(ctrl, "Signal Speed:", self.speed_var, 0.0, 3.0, 0.1)
+        self._add_slider(ctrl, "Кривизна гиперболы (Tau):", self.tau_var, 0.02, 0.30, 0.01)
+        self._add_slider(ctrl, "Скручивание (0.5 = Мёбиус):", self.twist_var, 0.0, 1.0, 0.05)
+        self._add_slider(ctrl, "Защитная огибающая B(L):", self.env_var, 0.20, 1.0, 0.05)
+        self._add_slider(ctrl, "Скорость сигналов:", self.speed_var, 0.0, 3.0, 0.1)
 
         self.animate()
 
@@ -90,6 +90,7 @@ class TorusTapRibbonSignals3D:
         return sx, sy_scr, z2
 
     def animate(self):
+        # Полный цикл 4*pi нужен для бесшовного прохода по листу Мёбиуса (twist=0.5)
         self.phase_t = (self.phase_t + 0.032 * self.speed_var.get()) % (4.0 * math.pi)
         self.render()
         self.root.after(28, self.animate)
@@ -117,6 +118,7 @@ class TorusTapRibbonSignals3D:
 
         render_items = []
 
+        # 1. Каркас сплошной 3D-ленты
         for i in range(nu):
             for j in range(nv):
                 p00 = grid[i][j]
@@ -127,6 +129,10 @@ class TorusTapRibbonSignals3D:
                 u_mid = 0.5 * (p00[3] + p10[3])
                 render_items.append((avg_d, "poly", u_mid, p00, p10, p11, p01))
 
+        # 2. Дорожки сигналов:
+        # - Внутренняя (u = 0.0): биссектриса z(0) = 0 (3 золотых импульса)
+        # - Внешняя положительная (u = +0.68): ветвь +z (3 бирюзовых импульса)
+        # - Внешняя отрицательная (u = -0.68): ветвь -z (3 пурпурных импульса)
         tracks = [
             (0.68, "#00f5ff", "#006c75", 1.0),
             (0.00, "#ffe600", "#7a6a00", 1.0),
@@ -172,7 +178,7 @@ class TorusTapRibbonSignals3D:
 
         self.canvas.create_text(
             16, 16, anchor="nw", fill="#e0e6f0", font=("Segoe UI", 10, "bold"),
-            text="TorusTap 3D Ribbon: Internal Signal (Golden Bisector z=0) & External (+z / -z) | Drag to Rotate"
+            text="Точная 3D-лента TorusTap: внутренний сигнал (золотая биссектриса z=0) и внешние (+z / -z)"
         )
 
 if __name__ == "__main__":
