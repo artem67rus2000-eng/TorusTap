@@ -26,8 +26,7 @@ Tested in *Deep Rock Galactic* and *Pathfinder: Wrath of the Righteous* (`1680x1
 ## Screenshots
 
 ### Deep Rock Galactic (1680x1050, 10-bit buffer)
-![DRG Gameplay](shot_drg_ue4.jpg.jpg)
-
+<img width="1024" height="640" alt="image(5)" src="https://github.com/user-attachments/assets/14371c9b-616b-4d14-9234-2ab1cfe44331" />
 ### ReShade Statistics (`1.198 ms GPU`, `0.000 MiB VRAM`)
 ![ReShade Stats](shot_stats.jpg)
 
