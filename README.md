@@ -23,3 +23,7 @@ Tested in *Deep Rock Galactic* and *Pathfinder: Wrath of the Righteous* (`1680x1
 1. Copy `TorusTap_Hyperbolic2D.fx` into your game's `reshade-shaders\Shaders` folder.
 2. Reload ReShade in-game and enable `TorusTap_Hyperbolic2D`.
 3. Make sure your depth buffer is properly configured in ReShade's **Add-ons / Generic Depth** tab so the silhouette guard works as intended.
+## Screenshots
+
+<img width="1330" height="867" alt="изображение" src="https://github.com/user-attachments/assets/cf812a3e-4913-4135-9579-6ea2db0b9567" />
+
