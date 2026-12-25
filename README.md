@@ -25,5 +25,9 @@ Tested in *Deep Rock Galactic* and *Pathfinder: Wrath of the Righteous* (`1680x1
 3. Make sure your depth buffer is properly configured in ReShade's **Add-ons / Generic Depth** tab so the silhouette guard works as intended.
 ## Screenshots
 
-<img width="1330" height="867" alt="изображение" src="https://github.com/user-attachments/assets/cf812a3e-4913-4135-9579-6ea2db0b9567" />
+### Deep Rock Galactic (1680x1050, 10-bit buffer)
+<img width="1330" height="867" alt="Deep Rock Galactic TorusTap" src="https://github.com" />
+
+### ReShade Statistics (`1.198 ms GPU`, `0.000 MiB VRAM`)
+![ReShade Stats](https://githubusercontent.com)
 
